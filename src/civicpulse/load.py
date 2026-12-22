@@ -136,8 +136,10 @@ def load_file(con: duckdb.DuckDBPyConnection, path: str | Path) -> dict:
     for table in ("raw_complaints", "rejected_complaints", "fact_complaints"):
         con.execute(f"DELETE FROM {table} WHERE source_file = ?", [name])
 
+    # Duplicate rule that does not depend on load order: the earliest file (by name,
+    # which holds the month) keeps the complaint; a later file's copy is set aside.
     seen = {r[0] for r in con.execute(
-        "SELECT comp_no FROM fact_complaints WHERE source_file <> ?", [name]).fetchall()}
+        "SELECT comp_no FROM fact_complaints WHERE source_file < ?", [name]).fetchall()}
     next_reject = con.execute("SELECT coalesce(max(reject_id), 0) FROM rejected_complaints").fetchone()[0]
 
     raw, rejects, facts = [], [], []
@@ -165,6 +167,21 @@ def load_file(con: duckdb.DuckDBPyConnection, path: str | Path) -> dict:
                                ("fact_complaints", 9, facts)):
         if data:  # executemany refuses an empty list
             con.executemany(f"INSERT INTO {table} VALUES ({','.join('?' * marks)})", data)
+
+    later_copies = con.execute(
+        "SELECT source_file, source_row, run_id FROM fact_complaints "
+        "WHERE source_file > ? AND comp_no IN "
+        "(SELECT comp_no FROM fact_complaints WHERE source_file = ?)", [name, name]).fetchall()
+    for sf, sr, rid in later_copies:
+        next_reject += 1
+        con.execute(
+            "INSERT INTO rejected_complaints SELECT ?, comp_no, reg_dt, close_dt, comp_type, zone, "
+            "status, source, resolved_dt, source_file, source_row, 'DUPLICATE_COMP_NO', "
+            "'DUPLICATE_COMP_NO: also in an earlier file', ?, ? FROM raw_complaints "
+            "WHERE source_file = ? AND source_row = ?", [next_reject, started, rid, sf, sr])
+        con.execute("DELETE FROM fact_complaints WHERE source_file = ? AND source_row = ?", [sf, sr])
+        con.execute("UPDATE pipeline_run_log SET rows_loaded = rows_loaded - 1, "
+                    "rows_set_aside = rows_set_aside + 1 WHERE run_id = ?", [rid])
 
     summary = {"run_id": run_id, "source_file": name, "rows_read": len(raw),
                "rows_loaded": len(facts), "rows_set_aside": len(rejects)}
