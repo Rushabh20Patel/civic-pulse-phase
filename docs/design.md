@@ -64,7 +64,7 @@ Columns:
 
 **Table: `rejected_complaints`**
 
-Purpose: Store the rows that failed a validation check, so they can be shown to the regulator if asked (R5). A row that fails more than one check appears once per failed check. This table holds **no personal data**: it keeps the row's non-personal fields as received, and the full original row, including name and phone, stays in `raw_complaints` and is found through `source_file` and `source_row`.
+Purpose: Store the rows that failed a validation check, so they can be shown to the regulator if asked (R5). Each rejected row appears exactly once, so that raw rows = loaded rows + rejected rows. `reason_code` is the first failing check in the order of the table in section 3.1; if the row fails others too, `reason_detail` lists them all. This table holds **no personal data**: it keeps the row's non-personal fields as received, and the full original row, including name and phone, stays in `raw_complaints` and is found through `source_file` and `source_row`.
 
 Columns:
 - `reject_id` – Unique ID.
@@ -229,13 +229,13 @@ The weekly status and the regulator's monthly return are built from this table a
 
 ### 3.1 Rejected rows
 
-A row that fails one of these checks is set aside in `rejected_complaints` with the code. It is not dropped and not silently corrected (R5).
+A row that fails one of these checks is set aside in `rejected_complaints` with the code. It is not dropped and not silently corrected (R5). The row is stored exactly as received.
 
 | Reason code | Meaning |
 |---|---|
 | `MALFORMED_ROW` | The row cannot be read into the file's columns (wrong column count or broken quoting). |
 | `MISSING_COMP_NO` | Complaint number is missing. |
-| `DUPLICATE_COMP_NO` | Complaint number already appeared earlier, e.g. logged through two channels. The first row is kept (rule 7). |
+| `DUPLICATE_COMP_NO` | Complaint number already appeared earlier, e.g. logged through two channels. The earliest row is kept: within a file the first row, across files the earlier month. The result is the same whatever order the months are loaded in (rule 7). |
 | `INVALID_REG_DT` | Registration date/time is missing or not a real date in any of the three known formats. |
 | `INVALID_CLOSE_DT` | A closure date/time is present but cannot be parsed. |
 | `CLOSE_BEFORE_REG` | Closure date/time is earlier than registration date/time. |
