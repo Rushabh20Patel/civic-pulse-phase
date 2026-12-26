@@ -1,4 +1,10 @@
+# Raw files and databases hold names and phone numbers (BRD Annexure A.3). Never commit them.
+data/
 .venv/
 __pycache__/
 *.py[cod]
 .env
+*.duckdb
+*.zip
+KJSL_complaints_*.csv
+.pytest_cache/
