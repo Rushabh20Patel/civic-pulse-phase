@@ -4,7 +4,7 @@
 -- Grain: one row = one standard complaint category (8 rows). Spelling variants
 --        such as 'Leak' or 'No supply' are mapped to these names in fact_complaints.sql.
 -- Reads: raw_targets.   Run order: 1 (before fact_complaints).
-CREATE OR REPLACE TABLE dim_category AS
+CREATE TABLE IF NOT EXISTS dim_category AS
 WITH standard(category_key, category_name, is_billing) AS (VALUES
     (1, 'LEAKAGE',            false),
     (2, 'NO WATER',           false),

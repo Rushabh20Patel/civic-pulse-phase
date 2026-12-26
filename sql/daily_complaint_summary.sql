@@ -6,7 +6,7 @@
 -- Reads: fact_complaints, dim_date, dim_category, dim_zone.   Run order: 5 (last).
 -- "Closed" uses the closing date (CLOSE_DT). Whether the clock stops at RESOLVED or CLOSED
 -- is open point 1, so no time-to-resolve or within-time figures are built here yet.
-CREATE OR REPLACE TABLE daily_complaint_summary AS
+CREATE TABLE IF NOT EXISTS daily_complaint_summary AS
 WITH measured AS (
     SELECT * FROM fact_complaints WHERE NOT is_billing
 ),

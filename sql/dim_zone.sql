@@ -5,7 +5,7 @@
 --        fact_complaints.sql.
 -- Reads: nothing.   Run order: 2 (before fact_complaints).
 -- Note: the files contain ZONE 7, ZONE 7A and ZONE 7B side by side; to be confirmed with the client.
-CREATE OR REPLACE TABLE dim_zone AS
+CREATE TABLE IF NOT EXISTS dim_zone AS
 SELECT * FROM (VALUES
     (1,  'ZONE 1'),  (2,  'ZONE 2'),  (3,  'ZONE 3'),  (4,  'ZONE 4'),
     (5,  'ZONE 5'),  (6,  'ZONE 6'),  (7,  'ZONE 7'),  (8,  'ZONE 7A'),

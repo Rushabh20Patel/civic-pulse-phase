@@ -4,7 +4,7 @@
 -- Reads: nothing.   Run order: 3.
 -- Working day = Monday to Saturday (BRD rule 3). Public holidays are not applied yet:
 -- is_public_holiday stays false until the client sends the holiday list (R21).
-CREATE OR REPLACE TABLE dim_date AS
+CREATE TABLE IF NOT EXISTS dim_date AS
 SELECT d::DATE                                   AS date_key,
        year(d)                                   AS year,
        month(d)                                  AS month,

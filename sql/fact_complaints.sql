@@ -5,7 +5,7 @@
 -- Reads: stg_complaints (loaded rows), raw_complaints (non-personal columns only:
 --        channel, locality, resolved date), dim_category, dim_zone.   Run order: 4.
 -- Every cleaning step below is a named rule and is listed in `corrections`.
-CREATE OR REPLACE TABLE fact_complaints AS
+CREATE TABLE IF NOT EXISTS fact_complaints AS
 WITH category_spelling(spelling, category_name) AS (VALUES
     ('LEAKAGE', 'LEAKAGE'), ('LEAKAGE.', 'LEAKAGE'), ('LEAK', 'LEAKAGE'),
     ('LEAKAGE - MAIN LINE', 'LEAKAGE'),
