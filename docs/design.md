@@ -284,3 +284,13 @@ To confirm with the client:
 - The targets file puts CONTAMINATED WATER on the 24X7 clock, but BRD R19 names only sewer overflow and no-water complaints as 24-hour. The pipeline follows the targets file.
 - Time to close ends at the closing time. If the clock should stop at RESOLVED instead (open point 1), the change is made in one place in `measures.py`.
 - Public holidays are not applied until the client sends the list (R21).
+
+## 9. Dashboard
+
+`app.py` is a Streamlit dashboard. It asks `civicpulse.measures` for every number and calculates none itself.
+
+- **Filters:** registration date range, complaint type and area (zone). An empty type or area filter means all.
+- **Screen:** the five measures as headline numbers; zones ranked worst first by the share of complaints closed within the time allowed; complaints registered per day, week or month; and the open backlog at the end of each day.
+- **Data:** the dashboard does not open the pipeline database. It reads four Parquet files in `app_data/` made by `civicpulse.dashboard_data`: complaint dates, category and zone keys, and the three dimension tables. They hold no names, phone numbers, complaint numbers, localities or billing complaints.
+- **Refresh:** after each monthly load, run `PYTHONPATH=src python -m civicpulse.dashboard_data data/civicpulse.duckdb app_data`, commit the new files, and the hosted dashboard updates.
+- **Not yet built:** the zone engineers' own-zone overdue list for phones (BRD section 6), which needs the time-allowed rules applied to open complaints (R20).

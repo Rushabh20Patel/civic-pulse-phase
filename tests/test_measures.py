@@ -135,3 +135,30 @@ def test_no_other_file_calculates_the_percentile_measures():
     for p in others:
         text = p.read_text(encoding="utf-8").lower()
         assert "median(" not in text and "quantile" not in text and "percentile" not in text, p.name
+
+
+# ---- filters and trends used by the dashboard --------------------------------------
+def test_filters_accept_several_categories_and_zones(con):
+    assert one(m.volume(con, zone=["ZONE 4", "ZONE 5"], **MARCH)) == 8
+    assert one(m.volume(con, zone=["ZONE 5"], **MARCH)) == 1
+    assert one(m.volume(con, category=["LEAKAGE", "NO WATER"], **MARCH)) == 8
+    assert one(m.volume(con, category=[], zone=[], **MARCH)) == 8        # empty list = all
+
+
+def test_volume_by_day_and_by_month(con):
+    days = by(m.volume(con, group_by=["day"], **MARCH), "day")
+    assert days == {date(2026, 3, 2): 6, date(2026, 3, 3): 1, date(2026, 3, 4): 1}
+    months = by(m.volume(con, group_by=["month"]), "month")
+    assert months == {date(2026, 2, 1): 1, date(2026, 3, 1): 8}
+    weeks = by(m.volume(con, group_by=["week"]), "week")                 # weeks start on Monday
+    assert weeks == {date(2026, 2, 23): 1, date(2026, 3, 2): 8}
+
+
+def test_backlog_series_matches_the_single_day_measure(con):
+    series = m.open_backlog_series(con, date(2026, 3, 2), date(2026, 3, 5), category="LEAKAGE", zone="ZONE 4")
+    assert [r["value"] for r in series] == [2, 2, 1, 1]
+    for r in series:
+        assert r["value"] == one(m.open_backlog(con, r["day"], category="LEAKAGE", zone="ZONE 4"))
+    assert [r["day"] for r in series] == [date(2026, 3, d) for d in (2, 3, 4, 5)]
+    # a quiet day still appears, with zero
+    assert [r["value"] for r in m.open_backlog_series(con, date(2026, 3, 5), date(2026, 3, 6), zone="ZONE 5")] == [0, 0]

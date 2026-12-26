@@ -16,8 +16,9 @@ Every function takes an open DuckDB connection (after the pipeline has run) and
 returns a list of dicts: one dict per group, with the group columns and a "value".
 Optional filters, all on the registration date unless stated:
     start, end        first and last registration date (datetime.date), inclusive
-    category, zone    one standard name, e.g. "LEAKAGE", "ZONE 4"
-    group_by          any of "category", "zone", "month"
+    category, zone    one standard name, e.g. "LEAKAGE", "ZONE 4", or a list of names;
+                      None or an empty list means all
+    group_by          any of "category", "zone", "month", "week", "day"
 """
 from __future__ import annotations
 
@@ -25,7 +26,8 @@ from datetime import date
 
 import duckdb
 
-GROUPS = {"category": "category_name", "zone": "zone_name", "month": "month"}
+GROUPS = {"category": "category_name", "zone": "zone_name", "month": "month",
+          "week": "week", "day": "reg_date_key"}
 
 # One row per measured complaint, with the two kinds of "hours" worked out once.
 #   hours_to_close : plain elapsed hours from registration to closing.
@@ -36,7 +38,8 @@ _BASE = """
 WITH base AS (
     SELECT f.complaint_key, f.reg_date_key, f.close_date_key, f.reg_datetime, f.close_datetime,
            c.category_name, z.zone_name, c.time_allowed_hours, c.clock_type,
-           date_trunc('month', f.reg_datetime)::DATE AS month
+           date_trunc('month', f.reg_datetime)::DATE AS month,
+           date_trunc('week', f.reg_datetime)::DATE AS week
     FROM fact_complaints f
     JOIN dim_category c USING (category_key)
     JOIN dim_zone z USING (zone_key)
@@ -83,10 +86,12 @@ def _filters(start, end, category, zone):
         clauses.append("reg_date_key >= ?"); params.append(start)
     if end is not None:
         clauses.append("reg_date_key <= ?"); params.append(end)
-    if category is not None:
-        clauses.append("category_name = ?"); params.append(category)
-    if zone is not None:
-        clauses.append("zone_name = ?"); params.append(zone)
+    for column, value in (("category_name", category), ("zone_name", zone)):
+        if isinstance(value, str):
+            value = [value]
+        if value:                      # None or an empty list means "all"
+            value = list(value)
+            clauses.append(f"{column} IN ({', '.join('?' * len(value))})"); params.extend(value)
     return clauses, params
 
 
@@ -160,6 +165,23 @@ def share_closed_within_time(con: duckdb.DuckDBPyConnection, *, start: date | No
     clauses.append("time_allowed_hours IS NOT NULL")
     expr = "count(*) FILTER (WHERE close_datetime IS NOT NULL AND clock_hours <= time_allowed_hours) * 1.0 / count(*)"
     return _query(con, expr, clauses, params, group_by)
+
+
+def open_backlog_series(con: duckdb.DuckDBPyConnection, start: date, end: date, *,
+                        category: str | None = None, zone: str | None = None) -> list[dict]:
+    """Open backlog for every day from start to end: the open_backlog measure, once per day.
+
+    Returns one dict per day, {"day": date, "value": count}, including days with no complaints.
+    Same definition as open_backlog; it only saves running that query once for each day.
+    """
+    clauses, params = _filters(None, None, category, zone)
+    sql = (f"{_BASE} SELECT d.date_key AS day, count(m.complaint_key) AS value "
+           "FROM dim_date d LEFT JOIN measured m "
+           "ON m.reg_date_key <= d.date_key AND (m.close_date_key IS NULL OR m.close_date_key > d.date_key) "
+           f"AND {' AND '.join('m.' + c if c != 'TRUE' else c for c in clauses)} "
+           "WHERE d.date_key BETWEEN ? AND ? GROUP BY d.date_key ORDER BY d.date_key")
+    cur = con.execute(sql, params + [start, end])
+    return [{"day": r[0], "value": r[1]} for r in cur.fetchall()]
 
 
 MEASURES = {
