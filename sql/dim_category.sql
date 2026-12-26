@@ -1,11 +1,10 @@
-
 -- Table: dim_category
 -- Holds: the standard complaint categories, with the time allowed to resolve each
 --        (from the targets file) and whether the category is excluded from measures.
 -- Grain: one row = one standard complaint category (8 rows). Spelling variants
 --        such as 'Leak' or 'No supply' are mapped to these names in fact_complaints.sql.
 -- Reads: raw_targets.   Run order: 1 (before fact_complaints).
-CREATE TABLE dim_category AS
+CREATE OR REPLACE TABLE dim_category AS
 WITH standard(category_key, category_name, is_billing) AS (VALUES
     (1, 'LEAKAGE',            false),
     (2, 'NO WATER',           false),
@@ -23,4 +22,3 @@ SELECT s.category_key,
        upper(trim(t.clock))                   AS clock_type           -- WORKING or 24X7
 FROM standard s
 LEFT JOIN raw_targets t ON upper(trim(t.comp_type)) = s.category_name;
- 

@@ -1,6 +1,5 @@
 # DuckDB Database Design
 
-Status: DRAFT for approval. Version 0.2.
 Based on: BRD LV/DEL/BRD/2026-121 v1.0 and the twelve monthly exports (Nov 2025 to Oct 2026, 31,845 rows).
 
 ## 1. Purpose
@@ -13,7 +12,7 @@ Rules that apply to the whole design:
 
 - **Raw files are never edited** (BRD rule 10). Corrections are rules in code, each with a name, and are recorded on the row they change.
 - **Personal data stays in `raw_complaints`.** `consumer` and `mobile` appear in no other table, log, report or screenshot (BRD Annexure A.3, acceptance 7). Raw files stay out of version control.
-- **Every row is accounted for.** Each row read ends up loaded (possibly with a stated correction) or set aside with a reason, so per file: rows read = rows loaded + rows set aside (R6, acceptance 1).
+- **Every row is accounted for.** Each row read ends up loaded or set aside with a reason, so per file: rows read = rows loaded + rows set aside (R6, acceptance 1).
 - **Reloading a month changes nothing.** A load replaces that month's rows in every table, so there are no duplicates and no lost corrections (R2, acceptance 2).
 - **A filed return does not change.** Later loads must not alter an earlier month's figures (R23, acceptance 6).
 
@@ -22,9 +21,14 @@ Rules that apply to the whole design:
 - raw: `raw_complaints`, `raw_targets`
 - rejects: `rejected_complaints`
 - run log: `pipeline_run_log`
-- fact: `fact_complaints`, `fact_incidents`
-- dimension: `dim_complaint_type`, `dim_zone`, `dim_status`, `dim_source`, `dim_date`, `dim_sla_target`
-- daily: `daily_complaint_summary`
+- staging: `stg_complaints` (rows that passed the checks, before the SQL step)
+- fact: `fact_complaints` (built from `sql/fact_complaints.sql`)
+- dimension: `dim_category`, `dim_zone`, `dim_date` (built from `sql/dim_*.sql`)
+- daily: `daily_complaint_summary` (built from `sql/daily_complaint_summary.sql`)
+
+Not built yet: `fact_incidents` (R15), and the time-to-resolve and within-time measures (open point 1).
+
+Each fact, dimension and daily table has one SQL file in `sql/` whose top comment says what the table holds and its grain. `python -m civicpulse.pipeline` loads the files and runs them in this order: `dim_category`, `dim_zone`, `dim_date`, `fact_complaints`, `daily_complaint_summary`.
 
 ### 2.1 Raw Tables
 
@@ -51,14 +55,13 @@ Columns:
 
 **Table: `raw_targets`**
 
-Purpose: Store the targets file as received. It is the source for `dim_sla_target`.
+Purpose: Store the targets file as received, all text. It feeds `dim_category`.
 
 Columns:
 - `comp_type` – Complaint type.
-- `time_allowed_hrs` – Hours allowed, as text.
+- `time_allowed_hrs` – Hours allowed.
 - `clock` – `WORKING` or `24X7`.
 - `source_file` – Name of the targets file.
-- `run_id` – Pipeline run that imported it.
 
 ### 2.2 Rejects Table
 
@@ -92,138 +95,84 @@ Purpose: One row per file load, so each month's counts can be checked (R3). No p
 Columns:
 - `run_id` – Unique pipeline execution ID.
 - `source_file` – File loaded in this run.
-- `file_month` – First day of the month the file covers.
 - `started_at` – Run start time.
 - `finished_at` – Run completion time. Null if the run crashed.
 - `seconds_taken` – Elapsed time.
 - `rows_read` – Rows in the file.
-- `rows_loaded` – Rows written to `fact_complaints`.
+- `rows_loaded` – Rows written to `stg_complaints`.
 - `rows_set_aside` – Rows written to `rejected_complaints`.
-- `rows_corrected` – Loaded rows that carry a stated correction.
 - `balanced` – True when `rows_read = rows_loaded + rows_set_aside`.
 - `status` – RUNNING, SUCCESS or FAILED.
 - `error_message` – Execution error details, if any, without personal data.
 
-### 2.4 Fact Tables
+### 2.4 Staging and Fact Tables
 
-**Table: `fact_complaints`**
+**Table: `stg_complaints`** (written by the loader)
 
-Purpose: Store cleaned, validated complaints, one row per complaint. It holds no name or phone number.
+Grain: one row = one complaint that passed every row check. Columns: `comp_no`, `reg_datetime`, `close_datetime`, `comp_type` and `zone` (as received, trimmed), `status` (upper case), `source_file`, `source_row`, `run_id`. No personal data.
 
-Columns:
-- `complaint_key` – Unique internal complaint key.
-- `comp_no` – Original complaint number (unique in this table).
-- `reg_date_key` – Registration date key.
-- `close_date_key` – Closure date key.
-- `resolved_date_key` – Resolution date key.
-- `complaint_type_key` – Complaint type dimension key.
-- `zone_key` – Zone dimension key.
-- `status_key` – Status dimension key.
-- `source_key` – Registration source dimension key.
-- `locality_clean` – Locality, trimmed and upper-cased. Used to group incidents.
-- `reg_datetime` – Parsed registration timestamp. The clock starts here (rule 2).
-- `close_datetime` – Parsed closure timestamp.
-- `resolved_datetime` – Parsed resolution timestamp.
-- `clock_stop_datetime` – Time the clock stops. Which timestamp this is depends on open point 1.
-- `time_taken_hours` – Hours from registration to `clock_stop_datetime`, counted in working hours or round the clock as `dim_sla_target.clock_type` says.
-- `sla_target_hours` – Applicable time allowed.
-- `within_sla` – Whether the complaint met its target. Null while open and not yet late.
-- `incident_key` – Incident this complaint belongs to (links to `fact_incidents`).
-- `is_billing` – True for billing complaints. They are loaded but left out of every measure (rule 4).
-- `is_tanker` – True for tanker requests. Kept flagged until open point 5 is answered.
-- `corrections` – Corrections applied to this row (section 3.2). Empty if none.
-- `source_file` – File of origin.
-- `source_row` – Row of origin.
-- `run_id` – Pipeline run that loaded it.
+**Table: `fact_complaints`** (`sql/fact_complaints.sql`)
 
-**Table: `fact_incidents`**
-
-Purpose: Group complaints of the same type, in the same zone and locality, registered within 6 hours, as one incident (R15). Lets every measure be shown by complaints and by incidents (R16).
+Grain: one row = one complaint (`comp_no` is unique). Built from `stg_complaints`, with the channel, locality and resolved date taken from `raw_complaints`. Holds no names or phone numbers.
 
 Columns:
-- `incident_key` – Unique incident key.
-- `complaint_type_key` – Complaint type dimension key.
-- `zone_key` – Zone dimension key.
-- `locality_clean` – Locality shared by the complaints.
-- `first_reg_datetime` – Earliest complaint in the incident.
-- `last_reg_datetime` – Latest complaint in the incident.
-- `complaint_count` – Number of complaints in the incident.
-- `resolved_datetime` – When the incident counts as resolved. Definition pending open point 2 (R17 proposes: when its last complaint is resolved).
-- `run_id` – Pipeline run that built it.
+- `complaint_key` – Surrogate key. It can change when data is reloaded; use `comp_no` to identify a complaint.
+- `comp_no` – Complaint number.
+- `reg_date_key`, `close_date_key`, `resolved_date_key` – Dates, linking to `dim_date`.
+- `category_key` – Links to `dim_category`.
+- `zone_key` – Links to `dim_zone`.
+- `status` – OPEN, IN PROGRESS, RESOLVED or CLOSED.
+- `channel` – APP, PHONE, ZONE OFFICE or CM HELPLINE.
+- `locality_clean` – Locality, trimmed and upper-cased. Used later to group incidents.
+- `reg_datetime`, `close_datetime`, `resolved_datetime` – Parsed timestamps. `resolved_datetime` is present from April 2026 only.
+- `is_billing` – True for billing complaints. Loaded, but left out of every measure (rule 4).
+- `is_tanker` – True for tanker requests. Kept until open point 5 is answered.
+- `corrections` – Named corrections applied to the row (section 3.2), separated by `;`. Empty if none.
+- `source_file`, `source_row`, `run_id` – Where the row came from.
+
+The spelling-to-standard-name rules for category and zone are written in `sql/fact_complaints.sql`. If a loaded row has a spelling the SQL does not know, the pipeline stops with an error instead of leaving a key empty.
 
 ### 2.5 Dimension Tables
 
-**Table: `dim_complaint_type`** – one row per spelling seen in the files, mapped to a standard name.
+**Table: `dim_category`** (`sql/dim_category.sql`) – one row per standard category (8 rows).
 
-- `complaint_type_key`
-- `comp_type` – Spelling as received (e.g. `Leak`, `LEAKAGE.`, `Leakage - Main Line`).
-- `standardized_name` – Standard name: LEAKAGE, NO WATER, LOW PRESSURE, SEWER OVERFLOW, CONTAMINATED WATER, METER FAULT, BILLING, TANKER REQUEST.
-- `is_billing` – True for BILLING. Excluded from every measure.
-- `is_test` – True for TEST. Such rows are not complaints and are set aside.
-
-**Table: `dim_zone`** – one row per spelling seen, mapped to a standard zone.
-
-- `zone_key`
-- `zone_code` – Spelling as received (e.g. `Z-04`, `ZONE-4`, `Zone 4`, or blank).
-- `zone_name` – Standard name: ZONE 1 to ZONE 12 (including ZONE 7A and ZONE 7B) and UNALLOCATED.
-
-**Table: `dim_status`**
-
-- `status_key`
-- `status_name` – OPEN, IN PROGRESS, RESOLVED or CLOSED (case-insensitive match on load).
-
-**Table: `dim_source`**
-
-- `source_key`
-- `source_name` – APP, PHONE, ZONE OFFICE or CM HELPLINE.
-
-**Table: `dim_date`**
-
-- `date_key`
-- `full_date`
-- `day`
-- `month`
-- `month_name`
-- `quarter`
-- `year`
-- `week_number`
-- `month_start` – First day of the month. A complaint belongs to its registration month (rule 1).
-- `is_working_day` – Monday to Saturday and not a public holiday (R21).
-- `is_public_holiday` – From the client's holiday list.
-
-Working hours are 10:00 to 17:30 (rule 3).
-
-**Table: `dim_sla_target`**
-
-- `sla_target_key`
-- `complaint_type` – Standard type name.
-- `time_allowed_hours`
+- `category_key`
+- `category_name` – LEAKAGE, NO WATER, LOW PRESSURE, SEWER OVERFLOW, CONTAMINATED WATER, METER FAULT, BILLING, TANKER REQUEST.
+- `is_billing` – True for BILLING.
+- `time_allowed_hours` – From the targets file. Empty for BILLING and TANKER REQUEST, which have no target.
 - `clock_type` – `WORKING` or `24X7`.
 
-Purpose: Store the service-time targets supplied in the targets file. The file has six types (LEAKAGE, NO WATER, LOW PRESSURE, SEWER OVERFLOW, CONTAMINATED WATER, METER FAULT). BILLING and TANKER REQUEST have no target. If the time allowed changed during the year (open point 3), this table needs a validity period.
+**Table: `dim_zone`** (`sql/dim_zone.sql`) – one row per standard zone (15 rows).
 
-### 2.6 Daily Aggregate Table
+- `zone_key`
+- `zone_name` – ZONE 1 to ZONE 12, ZONE 7A, ZONE 7B and UNALLOCATED.
 
-**Table: `daily_complaint_summary`**
+**Table: `dim_date`** (`sql/dim_date.sql`) – one row per calendar day, 1 Nov 2025 to 31 Dec 2027.
 
-Purpose: Daily complaint statistics grouped by date, zone and complaint type (R9). Billing and test rows are excluded.
+- `date_key` – The day.
+- `year`, `month`, `month_name`
+- `month_start` – First day of the month. A complaint belongs to its registration month (rule 1).
+- `iso_day_of_week` – 1 = Monday.
+- `is_working_day` – Monday to Saturday (rule 3).
+- `is_public_holiday` – Always false until the client sends the holiday list (R21).
+
+### 2.6 Daily Table
+
+**Table: `daily_complaint_summary`** (`sql/daily_complaint_summary.sql`)
+
+Grain: one row = one day x one category x one zone, for every day from the first registration to the last registration or closure, including days with no activity. Billing is left out (rule 4).
 
 Columns:
 - `summary_date`
 - `zone_key`
-- `complaint_type_key`
+- `category_key`
 - `registered_count` – Complaints registered that day.
-- `resolved_count` – Complaints resolved that day.
-- `pending_count` – Complaints still open at the end of the day.
-- `oldest_pending_hours` – Age of the oldest open complaint (R14).
-- `within_sla_count`
-- `late_count`
-- `beyond_time_count` – Open complaints past their time allowed (the overdue list, R20).
-- `percentage_within_sla` – One decimal place on the dashboard; whole numbers in the regulator's return (rule 8).
-- `incidents_started_count` – Incidents whose first complaint was that day.
-- `refreshed_at`
+- `closed_count` – Complaints closed that day (by closing date; see open point 1).
+- `open_end_of_day` – Complaints registered and not yet closed at the end of the day.
 
-The weekly status and the regulator's monthly return are built from this table and `fact_complaints`, and must give the same figures in the same cuts (R22, R24).
+Planned additions once open points 1 and 2 are answered: oldest open age (R14), overdue count (R20), within-time counts (R13) and incidents started.
+
+The weekly status and the regulator's monthly return will be built from this table and `fact_complaints`, and must give the same figures in the same cuts (R22, R24).
 
 ## 3. Row-Check Reason Codes
 
@@ -287,13 +236,12 @@ These rows are loaded, and the correction is named in `fact_complaints.correctio
 1. Import a monthly complaint CSV file, and the targets file.
 2. Store the original rows in `raw_complaints` (and `raw_targets`).
 3. Run the validation checks.
-4. Store failed rows in `rejected_complaints`.
-5. Clean and standardise the valid rows, naming each correction.
-6. Load them into `fact_complaints`, with the dimension tables.
-7. Group complaints into `fact_incidents`.
-8. Generate `daily_complaint_summary`.
-9. Write the file's counts to `pipeline_run_log` and check they balance.
-10. Use the loaded data to prepare the weekly status and the monthly return.
+4. Store failed rows in `rejected_complaints`, exactly as received.
+5. Store the valid rows in `stg_complaints`.
+6. Write the file's counts to `pipeline_run_log` and check they balance.
+7. Build `dim_category`, `dim_zone` and `dim_date`, then `fact_complaints` (where spellings are standardised and each correction is named), then `daily_complaint_summary`, each from its SQL file in `sql/`.
+8. Not built yet: group complaints into `fact_incidents`.
+9. Use the built tables to prepare the weekly status and the monthly return.
 
 Reloading a month deletes that month's rows from the downstream tables and rebuilds them, so a second load of the same file changes nothing.
 
@@ -317,3 +265,22 @@ From BRD section 15. The related columns are not final until the point is answer
 - **Duplicates.** The same complaint number appears on more than one row. Keeping the first row is a choice; the client should confirm it.
 - **Personal data.** Names and phones exist in the raw files. They must never reach logs, screenshots or the repository.
 - **Late changes.** A new month's file arrives on 3 December and must load without code changes, so every rule must read its mappings from tables, not from hard-coded values.
+
+## 8. Measures
+
+The five measures are defined once, in `src/civicpulse/measures.py`. The dashboard, the findings report and the regulator's return take their numbers from that module and nothing else calculates them. Billing complaints are left out of all five (rule 4); a complaint belongs to the month it was registered (rule 1).
+
+| Measure | Definition |
+|---|---|
+| Volume | Complaints registered in the period. |
+| Median time to close | Middle value of elapsed hours from registration to closing, over closed complaints registered in the period. |
+| 90th percentile time to close | The same hours; nine in ten closed complaints took no longer. Interpolates in a straight line (as Excel PERCENTILE.INC). |
+| Open backlog | Complaints registered on or before a day and not closed by the end of that day. The closing date decides, not the status text. |
+| Share closed within time allowed | Complaints registered in the period and closed within the time allowed for their type, divided by all complaints registered in the period (open ones included, as in the regulator's return). Types with no time allowed are left out. |
+
+"Within the time allowed" uses the complaint's own clock from the targets file: working hours (10:00 to 17:30, Monday to Saturday) or 24X7. Time to close itself is plain elapsed hours.
+
+To confirm with the client:
+- The targets file puts CONTAMINATED WATER on the 24X7 clock, but BRD R19 names only sewer overflow and no-water complaints as 24-hour. The pipeline follows the targets file.
+- Time to close ends at the closing time. If the clock should stop at RESOLVED instead (open point 1), the change is made in one place in `measures.py`.
+- Public holidays are not applied until the client sends the list (R21).

@@ -1,7 +1,7 @@
 """Load one monthly complaints file into DuckDB.
 
 Every row read ends up in exactly one place:
-  - fact_complaints      (it passed every check), or
+  - stg_complaints      (it passed every check), or
   - rejected_complaints  (it failed a check; set aside with a reason code).
 Nothing is dropped, and nothing is corrected on the way to rejects.
 The raw row, including personal data, is always kept in raw_complaints.
@@ -45,12 +45,14 @@ CREATE TABLE IF NOT EXISTS raw_complaints (
     zone VARCHAR, status VARCHAR, source VARCHAR, consumer VARCHAR,
     mobile VARCHAR, locality VARCHAR, resolved_dt VARCHAR,
     source_file VARCHAR, source_row BIGINT, ingested_at TIMESTAMP, run_id BIGINT);
+CREATE TABLE IF NOT EXISTS raw_targets (
+    comp_type VARCHAR, time_allowed_hrs VARCHAR, clock VARCHAR, source_file VARCHAR);
 CREATE TABLE IF NOT EXISTS rejected_complaints (
     reject_id BIGINT, comp_no VARCHAR, reg_dt VARCHAR, close_dt VARCHAR,
     comp_type VARCHAR, zone VARCHAR, status VARCHAR, source VARCHAR,
     resolved_dt VARCHAR, source_file VARCHAR, source_row BIGINT,
     reason_code VARCHAR, reason_detail VARCHAR, rejected_at TIMESTAMP, run_id BIGINT);
-CREATE TABLE IF NOT EXISTS fact_complaints (
+CREATE TABLE IF NOT EXISTS stg_complaints (
     comp_no VARCHAR, reg_datetime TIMESTAMP, close_datetime TIMESTAMP,
     comp_type VARCHAR, zone VARCHAR, status VARCHAR,
     source_file VARCHAR, source_row BIGINT, run_id BIGINT);
@@ -133,13 +135,13 @@ def load_file(con: duckdb.DuckDBPyConnection, path: str | Path) -> dict:
     run_id = (con.execute("SELECT coalesce(max(run_id), 0) + 1 FROM pipeline_run_log").fetchone()[0])
 
     # Reloading a file replaces its rows, so a second load changes nothing.
-    for table in ("raw_complaints", "rejected_complaints", "fact_complaints"):
+    for table in ("raw_complaints", "rejected_complaints", "stg_complaints"):
         con.execute(f"DELETE FROM {table} WHERE source_file = ?", [name])
 
     # Duplicate rule that does not depend on load order: the earliest file (by name,
     # which holds the month) keeps the complaint; a later file's copy is set aside.
     seen = {r[0] for r in con.execute(
-        "SELECT comp_no FROM fact_complaints WHERE source_file < ?", [name]).fetchall()}
+        "SELECT comp_no FROM stg_complaints WHERE source_file < ?", [name]).fetchall()}
     next_reject = con.execute("SELECT coalesce(max(reject_id), 0) FROM rejected_complaints").fetchone()[0]
 
     raw, rejects, facts = [], [], []
@@ -164,14 +166,14 @@ def load_file(con: duckdb.DuckDBPyConnection, path: str | Path) -> dict:
 
     for table, marks, data in (("raw_complaints", 15, raw),
                                ("rejected_complaints", 15, rejects),
-                               ("fact_complaints", 9, facts)):
+                               ("stg_complaints", 9, facts)):
         if data:  # executemany refuses an empty list
             con.executemany(f"INSERT INTO {table} VALUES ({','.join('?' * marks)})", data)
 
     later_copies = con.execute(
-        "SELECT source_file, source_row, run_id FROM fact_complaints "
+        "SELECT source_file, source_row, run_id FROM stg_complaints "
         "WHERE source_file > ? AND comp_no IN "
-        "(SELECT comp_no FROM fact_complaints WHERE source_file = ?)", [name, name]).fetchall()
+        "(SELECT comp_no FROM stg_complaints WHERE source_file = ?)", [name, name]).fetchall()
     for sf, sr, rid in later_copies:
         next_reject += 1
         con.execute(
@@ -179,7 +181,7 @@ def load_file(con: duckdb.DuckDBPyConnection, path: str | Path) -> dict:
             "status, source, resolved_dt, source_file, source_row, 'DUPLICATE_COMP_NO', "
             "'DUPLICATE_COMP_NO: also in an earlier file', ?, ? FROM raw_complaints "
             "WHERE source_file = ? AND source_row = ?", [next_reject, started, rid, sf, sr])
-        con.execute("DELETE FROM fact_complaints WHERE source_file = ? AND source_row = ?", [sf, sr])
+        con.execute("DELETE FROM stg_complaints WHERE source_file = ? AND source_row = ?", [sf, sr])
         con.execute("UPDATE pipeline_run_log SET rows_loaded = rows_loaded - 1, "
                     "rows_set_aside = rows_set_aside + 1 WHERE run_id = ?", [rid])
 
@@ -191,6 +193,17 @@ def load_file(con: duckdb.DuckDBPyConnection, path: str | Path) -> dict:
                  summary["rows_read"], summary["rows_loaded"], summary["rows_set_aside"],
                  summary["balanced"], "SUCCESS" if summary["balanced"] else "FAILED"])
     return summary
+
+
+def load_targets(con: duckdb.DuckDBPyConnection, path: str | Path) -> int:
+    """Store the targets file as received (text). Reloading replaces it."""
+    path = Path(path)
+    con.execute("DELETE FROM raw_targets WHERE source_file = ?", [path.name])
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        rows = [[r["COMP_TYPE"], r["TIME_ALLOWED_HRS"], r["CLOCK"], path.name]
+                for r in csv.DictReader(fh)]
+    con.executemany("INSERT INTO raw_targets VALUES (?,?,?,?)", rows)
+    return len(rows)
 
 
 def main(argv: list[str]) -> int:
