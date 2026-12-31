@@ -6,7 +6,7 @@ import pytest
 
 from civicpulse.load import SOURCE_COLUMNS, connect, load_file
 
-TABLES = ("raw_complaints", "fact_complaints", "rejected_complaints")
+TABLES = ("raw_complaints", "stg_complaints", "rejected_complaints")
 
 
 def counts(con):
@@ -40,7 +40,7 @@ def test_loading_the_same_month_twice_gives_identical_counts(tmp_path):
     print(f"\nafter first load : {first}")
     print(f"after second load: {second}")
     assert first == second
-    assert first == {"raw_complaints": 8, "fact_complaints": 5, "rejected_complaints": 3}
+    assert first == {"raw_complaints": 8, "stg_complaints": 5, "rejected_complaints": 3}
 
 
 REAL = Path("data/raw/KJSL_complaints_2026_03.csv")

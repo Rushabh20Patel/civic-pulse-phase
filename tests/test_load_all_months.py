@@ -12,14 +12,14 @@ from test_rejects import row, write_csv
 
 
 def state(con):
-    fact = con.execute("SELECT comp_no, source_file, source_row FROM fact_complaints ORDER BY 1,2,3").fetchall()
+    fact = con.execute("SELECT comp_no, source_file, source_row FROM stg_complaints ORDER BY 1,2,3").fetchall()
     rej = con.execute("SELECT source_file, source_row, reason_code FROM rejected_complaints ORDER BY 1,2").fetchall()
     return fact, rej
 
 
 def no_duplicates(con):
     return con.execute(
-        "SELECT count(*) FROM (SELECT comp_no FROM fact_complaints GROUP BY 1 HAVING count(*) > 1)"
+        "SELECT count(*) FROM (SELECT comp_no FROM stg_complaints GROUP BY 1 HAVING count(*) > 1)"
     ).fetchone()[0] == 0
 
 
@@ -64,7 +64,7 @@ def test_all_twelve_months_any_order():
         for f in order:
             load_file(con, f)
         raw = con.execute("SELECT count(*) FROM raw_complaints").fetchone()[0]
-        loaded = con.execute("SELECT count(*) FROM fact_complaints").fetchone()[0]
+        loaded = con.execute("SELECT count(*) FROM stg_complaints").fetchone()[0]
         aside = con.execute("SELECT count(*) FROM rejected_complaints").fetchone()[0]
         print(f"\nraw {raw} = loaded {loaded} + set aside {aside}")
         assert raw == 31845 and raw == loaded + aside

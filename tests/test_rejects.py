@@ -78,7 +78,7 @@ def test_raw_equals_loaded_plus_rejects(con, tmp_path):
     rows = [row(COMP_NO=f"G{i}") for i in range(5)] + [row(COMP_NO="B1", REG_DT=""), row(COMP_NO="B2", STATUS="x")]
     s = load_file(con, write_csv(tmp_path / "m.csv", rows))
     assert count(con, "raw_complaints") == 7
-    assert count(con, "raw_complaints") == count(con, "fact_complaints") + count(con, "rejected_complaints")
+    assert count(con, "raw_complaints") == count(con, "stg_complaints") + count(con, "rejected_complaints")
     assert s["rows_read"] == 7 and s["balanced"]
 
 
@@ -99,7 +99,7 @@ def test_rejects_hold_no_personal_data(con, tmp_path):
 def test_loading_a_month_twice_changes_nothing(con, tmp_path):
     f = write_csv(tmp_path / "m.csv", [row(), row(COMP_NO="B1", REG_DT="")])
     load_file(con, f)
-    before = [count(con, t) for t in ("raw_complaints", "fact_complaints", "rejected_complaints")]
+    before = [count(con, t) for t in ("raw_complaints", "stg_complaints", "rejected_complaints")]
     load_file(con, f)
-    after = [count(con, t) for t in ("raw_complaints", "fact_complaints", "rejected_complaints")]
+    after = [count(con, t) for t in ("raw_complaints", "stg_complaints", "rejected_complaints")]
     assert before == after == [2, 1, 1]

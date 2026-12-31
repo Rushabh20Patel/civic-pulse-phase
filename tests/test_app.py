@@ -53,7 +53,7 @@ def test_changing_the_category_filter_updates_table_and_charts(app):
     assert not app.exception
     assert metrics(app)["Complaints registered"] == "2"
     assert app.dataframe[0].value["Complaints"].sum() == 2
-    assert len([e for e in app.main if e.type == "vega_lite_chart"]) == 2
+    assert len([e for e in app.main if "chart" in e.type]) == 2
 
 
 def test_changing_the_area_filter_updates_the_ranked_table(app):
